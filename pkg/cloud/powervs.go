@@ -41,9 +41,18 @@ var _ Cloud = &powerVSCloud{}
 
 const (
 	PollTimeout          = 120 * time.Second
-	PollInterval         = 5 * time.Second
 	VolumeInUseState     = "in-use"
 	VolumeAvailableState = "available"
+)
+
+var (
+	volumePollBackoff = wait.Backoff{
+		Duration: 5 * time.Second,
+		Factor:   1.5,
+		Jitter:   0.2,
+		Steps:    15,
+		Cap:      10 * time.Second,
+	}
 )
 
 type powerVSCloud struct {
@@ -224,11 +233,12 @@ func (p *powerVSCloud) CloneDisk(sourceVolumeID string, cloneVolumeName string) 
 }
 
 func (p *powerVSCloud) WaitForVolumeState(volumeID, state string) (*models.Volume, error) {
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), PollTimeout)
+	defer cancel()
 	var vol *models.Volume
 	var err error
 	klog.V(4).Infof("Waiting for volume %s to be in %q state", volumeID, state)
-	err = wait.PollUntilContextTimeout(ctx, PollInterval, PollTimeout, true, func(ctx context.Context) (bool, error) {
+	err = wait.ExponentialBackoffWithContext(ctx, volumePollBackoff, func(ctx context.Context) (bool, error) {
 		vol, err = p.volClient.Get(volumeID)
 		if err != nil {
 			return false, err
@@ -243,8 +253,9 @@ func (p *powerVSCloud) WaitForVolumeState(volumeID, state string) (*models.Volum
 }
 
 func (p *powerVSCloud) WaitForCloneStatus(cloneTaskId string) error {
-	ctx := context.Background()
-	return wait.PollUntilContextTimeout(ctx, PollInterval, PollTimeout, true, func(ctx context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), PollTimeout)
+	defer cancel()
+	return wait.ExponentialBackoffWithContext(ctx, volumePollBackoff, func(ctx context.Context) (bool, error) {
 		c, err := p.cloneVolumeClient.Get(cloneTaskId)
 		if err != nil {
 			return false, err
